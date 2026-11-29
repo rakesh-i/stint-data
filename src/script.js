@@ -1,11 +1,12 @@
 import {CounterAPI} from "counterapi";
-import { apiRequest } from "./apicall"; "./apicall.js"
+import { apiRequest } from "./apicall";
 const counter = new CounterAPI();
 const apiBaseURL = 'https://api.openf1.org/v1';
 // const apiBaseURL = 'http://127.0.0.1:8000/v1';
 let driverMap = new Map();
 let controller = new AbortController();
-let conList = ['Mercedes', 'Ferrari', 'McLaren', 'Haas F1 Team', 'Alpine', 'Red Bull Racing', 'Racing Bulls',  'Audi', 'Williams', 'Cadillac', 'Aston Martin', 'null', null];
+let teamOrder = [];                 // team names ordered by constructor standings for curYear
+const teamOrderCache = new Map();   // year -> team order
 let curYear = 2026;
 let toggleLabel = document.getElementById('toggleLabel');
 let orderby = "Median";
@@ -42,7 +43,7 @@ function selectRace(event){
 
     event.target.classList.add('choose');
     event.target.scrollIntoView({ behavior: 'smooth', block: 'start' }); 
-    fetchSessions(event.target.textContent);
+    fetchSessions(event.target.dataset.meeting_key);
 }
 
 function selectSession(event){
@@ -65,17 +66,58 @@ function selectDriver(event){
     // searchDriver();
 }
 
+// Constructor standings
+// Team order from the most recent completed race (or sprint) of `year` that has standings.
+// For past seasons this is the final standings. Returns [] if unavailable.
+async function fetchTeamOrder(year) {
+    if (teamOrderCache.has(year)) return teamOrderCache.get(year);
+
+    let order = [];
+    const races = await apiRequest(`${apiBaseURL}/sessions?year=${year}&session_type=Race`, { quiet: true });
+    if (races && races.length) {
+        const now = new Date();
+        const finished = races
+            .filter(s => new Date(s.date_end) < now)
+            .sort((a, b) => new Date(b.date_end) - new Date(a.date_end));
+
+        // standings can lag behind the session ending, so try a few recent ones
+        for (const race of finished.slice(0, 3)) {
+            const standings = await apiRequest(`${apiBaseURL}/championship_teams?session_key=${race.session_key}`, { quiet: true });
+            if (standings && standings.length) {
+                order = [...standings]
+                    .sort((a, b) => a.position_current - b.position_current)
+                    .map(t => t.team_name);
+                break;
+            }
+        }
+    }
+
+    // only cache a final answer for past seasons; the current one can still change
+    if (order.length || year < new Date().getFullYear()) {
+        teamOrderCache.set(year, order);
+    }
+    return order;
+}
+
+// Sort by constructor standings; teams without standings go last, alphabetically.
+function compareTeams(teamA, teamB) {
+    const rank = t => {
+        const i = teamOrder.indexOf(t);
+        return i === -1 ? Infinity : i;
+    };
+    const diff = rank(teamA) - rank(teamB);
+    if (diff !== 0 && !Number.isNaN(diff)) return diff;
+    return String(teamA ?? '').localeCompare(String(teamB ?? ''));
+}
+
 // Create lists
 function createDriverList(data){
     const driverList = document.querySelector('#driver-list');
     driverList.innerHTML = '';
-    
+    if (!data) return;
+
     let array = [...data];
-    if(curYear==2026){
-        array.sort((a, b)=>{
-            return conList.indexOf(a.team_name) - conList.indexOf(b.team_name);
-        });
-    }
+    array.sort((a, b) => compareTeams(a.team_name, b.team_name));
     array.forEach(x=>{
         const driver = document.createElement('li');
         driver.value = x.driver_number;
@@ -93,6 +135,8 @@ function createDriverList(data){
 function createSessionList(data){
     const sessionList = document.querySelector('#session-list');
     sessionList.innerHTML = '';
+    document.querySelector('#driver-list').innerHTML = '';
+    if (!data) return;
     data.forEach(x=>{
         const session = document.createElement('li');
         session.value = x.session_key;
@@ -109,18 +153,21 @@ function createSessionList(data){
     if(n>0){
         listSession[n-1].classList.add('choose');
         listSession[n-1].scrollIntoView({ behavior: 'smooth', block: 'start' });
+        showDriverSearch(listSession[n-1].value);
     }
-    showDriverSearch(listSession[n-1].value);
 }
   
 function createRacelist(data) {
     const raceList = document.querySelector('#race-list');
     raceList.innerHTML = '';
+    if (!data) return;
 
     data.forEach(x => {
         const race = document.createElement('li');
-        race.value = x.country_name;
-        race.textContent = x.country_name;
+        // A country can host several meetings in a season (e.g. three in the USA),
+        // so identify races by meeting_key, not country_name.
+        race.dataset.meeting_key = x.meeting_key;
+        race.textContent = x.meeting_name;
 
         race.dataset.date_start = x.date_start;
         race.dataset.date_end = x.date_end;
@@ -159,11 +206,11 @@ function createRacelist(data) {
     if (selectedRace) {
         selectedRace.classList.add('choose');
         selectedRace.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        fetchSessions(selectedRace.textContent);
+        fetchSessions(selectedRace.dataset.meeting_key);
     } 
     else if (listRaces.length > 0) {
         listRaces[0].classList.add('choose');
-        fetchSessions(listRaces[0].textContent);
+        fetchSessions(listRaces[0].dataset.meeting_key);
     }
 }
 
@@ -182,7 +229,11 @@ function createYearlist(){
 // API calls and gathering data
 async function fetchMeetings(year){
     try {
-        let data = await apiRequest(`${apiBaseURL}/meetings?year=${year}`);
+        const [data, order] = await Promise.all([
+            apiRequest(`${apiBaseURL}/meetings?year=${year}`),
+            fetchTeamOrder(parseInt(year)),
+        ]);
+        teamOrder = order;
         createRacelist(data);
     }
     catch (error) {
@@ -191,15 +242,13 @@ async function fetchMeetings(year){
     }
 }
 
-async function fetchSessions(country) {;
+async function fetchSessions(meetingKey) {
     try {
-        const year = document.querySelector('.year-container li.choose').textContent;
-
-        if (!country) {
-            alert('Please select l_name country.');
+        if (!meetingKey) {
+            alert('Please select a race.');
             return;
         }
-        let data = await apiRequest(`${apiBaseURL}/sessions?country_name=${country}&year=${year}`);
+        let data = await apiRequest(`${apiBaseURL}/sessions?meeting_key=${meetingKey}`);
         createSessionList(data);
 
     } catch (error) {
@@ -212,7 +261,7 @@ async function fetchSessions(country) {;
 async function showDriverSearch(sessionKey) {
     try {
          if (!sessionKey) {
-            alert('Please select l_name session.');
+            alert('Please select a session.');
             return;
         }
         let data = await apiRequest(`${apiBaseURL}/drivers?session_key=${sessionKey}`);
@@ -225,19 +274,23 @@ async function showDriverSearch(sessionKey) {
     
 }
 
-async function gatherdata(driver_number, name, team, team_color){
+async function gatherdata(driver_number, name, team, team_color, signal){
     try {
         const stint = [];
         const stinttyre = [];
         const sessionKey = document.querySelector('#session-list li.choose').value;
-        
-        const data1 = await apiRequest(`${apiBaseURL}/laps?session_key=${sessionKey}&driver_number=${driver_number}`, { signal: controller.signal });
 
-        const data2 = await apiRequest(`${apiBaseURL}/stints?session_key=${sessionKey}&driver_number=${driver_number}`, { signal: controller.signal });
-        
+        const data1 = await apiRequest(`${apiBaseURL}/laps?session_key=${sessionKey}&driver_number=${driver_number}`, { signal });
+
+        const data2 = await apiRequest(`${apiBaseURL}/stints?session_key=${sessionKey}&driver_number=${driver_number}`, { signal });
+
         if(!data1||!data2){
-            throw new Error('Missing data for driver', driver_number);
+            throw new Error(`Missing data for driver ${driver_number}`);
         }
+
+        // look laps up by lap_number: the array index is not guaranteed to be lap_number - 1
+        const lapsByNumber = new Map(data1.map(lap => [lap.lap_number, lap]));
+        data2.sort((a, b) => a.stint_number - b.stint_number);
 
         for (let i in data2) {
             stint.push([]);
@@ -247,7 +300,7 @@ async function gatherdata(driver_number, name, team, team_color){
             let end = data2[i].lap_end;
             stinttyre.push(data2[i].compound);
             for (let j = start; j <= end; j++) {
-                let x = data1[j-1];
+                let x = lapsByNumber.get(j);
                 if(x==undefined){
                     stint[i].push(['NaN', 'NaN']);
                 }
@@ -428,14 +481,15 @@ function displayTable(stintmap) {
     
 }
 
+// Width follows the page; height is square on narrow screens, 16:9 on wide ones.
+function plotSize() {
+    const width = boxDiv.clientWidth || document.querySelector('.selection').clientWidth;
+    const height = width < 1080 ? width : width / 1.777;
+    return { width, height };
+}
+
 function updatePlot() {
-    var x;
-    var y;
-    const selectiondiv = document.getElementsByClassName('selection');
-    x = selectiondiv.clientWidth;
-    if(x>1080){
-        y = x/1.777;
-    }
+    const { width: x, height: y } = plotSize();
     let stintmap = new Map();
     const table = document.querySelector("table");
     if (!table) return;
@@ -619,6 +673,12 @@ function updatePlot() {
         width: x,
     };
 
+    if (traceData.length === 0) {
+        // every lap deselected: clear the charts instead of crashing on traceData[0]
+        [boxDiv, barDiv, lineDiv].forEach(div => Plotly.purge(div));
+        return;
+    }
+
     // bar graph
     let first = (orderby=="Mean")?traceData[0].mean:traceData[0].median;
     let bar = [
@@ -770,28 +830,24 @@ function updatePlot() {
     Plotly.newPlot("boxPlot", traces, layout1, config);
     Plotly.newPlot("barPlot", bar, layout2, config);
     Plotly.newPlot("linePlot", linetraces, layout3, config);
-
-    function debounce(func, delay) {
-        let timeout;
-        return function(...args) {
-            clearTimeout(timeout);
-            timeout = setTimeout(() => func.apply(this, args), delay);
-        };
-    }
-    
-    const resizePlot = debounce(function() {
-        let x = boxDiv.clientWidth; 
-        let height = x < 1080 ? x : x / 1.777;
-    
-        [boxDiv, barDiv, lineDiv].forEach(div => {
-            Plotly.relayout(div, { width: x, height: height });
-        });
-    }, 200);
-    
-    window.addEventListener("resize", resizePlot);
-    
-    window.onload = resizePlot;
 }
+
+function debounce(func, delay) {
+    let timeout;
+    return function(...args) {
+        clearTimeout(timeout);
+        timeout = setTimeout(() => func.apply(this, args), delay);
+    };
+}
+
+// Registered once (it used to be re-added on every updatePlot call).
+window.addEventListener("resize", debounce(function() {
+    if (chart.style.display === 'none') return;
+    const { width, height } = plotSize();
+    [boxDiv, barDiv, lineDiv].forEach(div => {
+        if (div.data) Plotly.relayout(div, { width, height });
+    });
+}, 200));
 
 function convertTime(sss_mmm) {
     if(!sss_mmm){
@@ -804,7 +860,7 @@ function convertTime(sss_mmm) {
     let minutes = Math.floor(seconds / 60);
     let remainingSeconds = seconds % 60;
 
-    if(milliseconds==undefined|| minutes===NaN|| remainingSeconds===NaN){
+    if(milliseconds==undefined|| Number.isNaN(minutes)|| Number.isNaN(remainingSeconds)){
         return 'NaN';
     }
     
@@ -845,8 +901,9 @@ function exportToExcel() {
 
 async function searchDriver(){
     try{
-        controller.abort(); 
+        controller.abort();
         controller = new AbortController();
+        const signal = controller.signal;
         loadingScreen.style.display = 'flex';
         const container = document.getElementById('table-container');
         container.innerHTML = '';
@@ -866,7 +923,9 @@ async function searchDriver(){
         }
         for (let i = 0; i < selectedDriver.length; i++) {
             const element = selectedDriver[i];
-            await gatherdata(element.value, element.textContent, element.dataset.team, element.dataset.team_color);
+            await gatherdata(element.value, element.textContent, element.dataset.team, element.dataset.team_color, signal);
+            // a newer search started: stop, so this one can't overwrite its results
+            if (signal.aborted) return;
         }
         generateStintSelection();
         }
@@ -884,18 +943,7 @@ function generateStintSelection() {
     const updatebutton = document.getElementById('update');
     updatebutton.style.display = 'block';
     let array = [...driverMap];
-    if(curYear==2026){
-        array.sort((a, b)=>{
-            return conList.indexOf(a[1].team_name) - conList.indexOf(b[1].team_name);
-        });
-    }
-    else{
-        array.sort((a, b)=>{
-            if (a[1].team_name < b[1].team_name) return -1;
-            if (a[1].team_name > b[1].team_name) return 1;
-            return 0;
-        });
-    }
+    array.sort((a, b) => compareTeams(a[1].team_name, b[1].team_name));
     
     driverMap = new Map(array);
     if(array.length==0){
@@ -1005,19 +1053,19 @@ function updateTable(){
 }
 
 function getMedian(arr) {
-    if(arr.length<1){
+    let sorted = [...arr].filter(v => v !== 'NaN' && !isNaN(v)).map(v => parseFloat(v)).sort((a, b) => a - b);
+    if(sorted.length<1){
         return -1;
     }
-    let sorted = [...arr].filter(v => v !== 'NaN' && !isNaN(v)).map(v => parseFloat(v)).sort((a, b) => a - b);
     let mid = Math.floor(sorted.length / 2);
     return sorted.length % 2 !== 0 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
 function getMean(arr){
-    if(arr.length<1){
+    let sorted = [...arr].filter(v => v !== 'NaN' && !isNaN(v)).map(v => parseFloat(v)).sort((a, b) => a - b);
+    if(sorted.length<1){
         return -1;
     }
-    let sorted = [...arr].filter(v => v !== 'NaN' && !isNaN(v)).map(v => parseFloat(v)).sort((a, b) => a - b);
     let sum = 0;
     for(let i=0; i<sorted.length; i++){
         sum+=sorted[i];
