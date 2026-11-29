@@ -1,8 +1,6 @@
-import {CounterAPI} from "counterapi";
 import { apiRequest } from "./apicall";
 import { FILTERS, loadFilterPrefs, saveFilterPrefs, neutralisedPeriods, lapReasons, computeCutoffs, lapStatus } from "./lapfilter";
 import { drawTeammateDeltas, clearTeammateDeltas } from "./teammates";
-const counter = new CounterAPI();
 const apiBaseURL = 'https://api.openf1.org/v1';
 // const apiBaseURL = 'http://127.0.0.1:8000/v1';
 let driverMap = new Map();
@@ -20,6 +18,17 @@ const barDiv = document.getElementById('barPlot');
 const lineDiv = document.getElementById('linePlot'); 
 const loadingScreen = document.getElementById('loading-screen');
 const counterDiv = document.getElementById('count');
+
+// Site hit counter (abacus.jasoncameron.dev: free, no key). Local/dev visits
+// go to a separate counter so they don't inflate the real one.
+const hitCounterKey = location.hostname === 'rakesh-i.github.io' ? 'visits' : 'visits-dev';
+fetch(`https://abacus.jasoncameron.dev/hit/rakesh-i-stint-data/${hitCounterKey}`)
+    .then(res => res.ok ? res.json() : Promise.reject(res.status))
+    .then(({ value }) => {
+        counterDiv.textContent = value;
+        document.getElementById('counter').style.display = 'block';
+    })
+    .catch(() => {}); // counter service down: keep it hidden
 const deltaBarDiv = document.getElementById('deltaBar');
 const deltaLapDiv = document.getElementById('deltaLap');
 let filters = loadFilterPrefs();    // automatic lap filters (see lapfilter.js)
