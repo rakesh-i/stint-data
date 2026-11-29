@@ -631,6 +631,7 @@ function updatePlot() {
         },
         xaxis:{
             tickangle: -90,
+            automargin: true,      // grow the bottom margin to fit rotated driver names
             showline: true,        // show the axis line
             linecolor: 'white',      // axis line color
             linewidth: 2,          // thickness of axis line
@@ -641,7 +642,8 @@ function updatePlot() {
             title:{
                 text : "LAP TIME"
             },
-            // autorange: true, 
+            // autorange: true,
+            automargin: true,      // keep the axis title clear of the tick labels
             showgrid: true,
             gridcolor: 'rgb(50, 50, 50)',
             gridwidth: 1,
