@@ -24,9 +24,6 @@ function selectYear(event) {
     const listYears = document.querySelectorAll('.year-container li');
     listYears.forEach(item => item.classList.remove('choose'));
     
-    const formlist = document.querySelector('#driver-stints-form');
-    formlist.innerHTML = '';
-
     event.target.classList.add('choose');
     curYear = parseInt(event.target.textContent);
     event.target.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -38,9 +35,6 @@ function selectRace(event){
     const listRaces = document.querySelectorAll('.race-container li');
     listRaces.forEach(item => item.classList.remove('choose'));
 
-    const formlist = document.querySelector('#driver-stints-form');
-    formlist.innerHTML = '';
-
     event.target.classList.add('choose');
     event.target.scrollIntoView({ behavior: 'smooth', block: 'start' }); 
     fetchSessions(event.target.dataset.meeting_key);
@@ -49,9 +43,6 @@ function selectRace(event){
 function selectSession(event){
     const listSession = document.querySelectorAll('.session-container li');
     listSession.forEach(item => item.classList.remove('choose'));
-
-    const formlist = document.querySelector('#driver-stints-form');
-    formlist.innerHTML = '';
 
     event.target.classList.add('choose');
     event.target.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -227,12 +218,18 @@ function createYearlist(){
 }
 
 // API calls and gathering data
+// Each list only accepts the response to its latest request, so a slow
+// earlier response (e.g. the initial season load) can't overwrite a newer pick.
+const latestRequest = { meetings: 0, sessions: 0, drivers: 0 };
+
 async function fetchMeetings(year){
+    const req = ++latestRequest.meetings;
     try {
         const [data, order] = await Promise.all([
             apiRequest(`${apiBaseURL}/meetings?year=${year}`),
             fetchTeamOrder(parseInt(year)),
         ]);
+        if (req !== latestRequest.meetings) return;
         teamOrder = order;
         createRacelist(data);
     }
@@ -243,12 +240,14 @@ async function fetchMeetings(year){
 }
 
 async function fetchSessions(meetingKey) {
+    const req = ++latestRequest.sessions;
     try {
         if (!meetingKey) {
             alert('Please select a race.');
             return;
         }
         let data = await apiRequest(`${apiBaseURL}/sessions?meeting_key=${meetingKey}`);
+        if (req !== latestRequest.sessions) return;
         createSessionList(data);
 
     } catch (error) {
@@ -259,12 +258,14 @@ async function fetchSessions(meetingKey) {
 }
 
 async function showDriverSearch(sessionKey) {
+    const req = ++latestRequest.drivers;
     try {
          if (!sessionKey) {
             alert('Please select a session.');
             return;
         }
         let data = await apiRequest(`${apiBaseURL}/drivers?session_key=${sessionKey}`);
+        if (req !== latestRequest.drivers) return;
         createDriverList(data);
 
     } catch (error) {
@@ -323,9 +324,13 @@ async function gatherdata(driver_number, name, team, team_color, signal){
             stinttyre.push("ALL"); 
         }
 
+        // races/sprints start with just the "ALL" column; other sessions show every stint
+        const isRace = stinttyre.includes("ALL");
         driverMap.set(`${name}`, {
             laptimes: [...stint],
             tyres: [...stinttyre],
+            selected: stinttyre.map(t => isRace ? t === "ALL" : true),
+            deselected: new Set(),
             num: driver_number, 
             team_name: team,
             team_color: team_color
@@ -338,148 +343,228 @@ async function gatherdata(driver_number, name, team, team_color, signal){
 }
 
 // Displaying data
-function displayTable(stintmap) {
-    let l_name = [];
-    let t_name = [];
-    let d_name = [];
-    let stintnum = new Map();
-    let c = 0;
-    let x = 0;
-    for(let [driver, data] of stintmap){
-        d_name.push([driver, data.laptimes.length, data.team_color]);
-        if(x>0){
-            c += data.laptimes.length;
-        }
-        else{
-            c += data.laptimes.length-1;
-        }
-        x++;
-        stintnum.set(c, 1);
-        for(let i=0; i<data['laptimes'].length; i++){
-            l_name.push(data.laptimes[i]);
-            t_name.push(data.tyres[i]);
-        }
-    }
+//
+// State lives in driverMap. Per driver:
+//   selected[s]   - whether stint s is shown in the table/charts
+//   deselected    - Set of "stint:lapIndex" laps the user clicked off
+// The table and the charts are both drawn from this state.
 
-    chart.style.display = "block";
-    exportdiv.style.display = 'flex';
-    if(l_name.length==0){
+const teamColor = data => `#${data.team_color || '888888'}`;
+const lapKey = (s, j) => `${s}:${j}`;
+
+// One entry per table column. A driver with no stints selected keeps an
+// empty placeholder column so their name (and stint menu) stays in the table.
+function tableColumns() {
+    const cols = [];
+    for (const [driver, data] of driverMap) {
+        const first = cols.length;
+        data.selected.forEach((on, s) => {
+            if (on) cols.push({ driver, data, stint: s });
+        });
+        if (cols.length === first) cols.push({ driver, data, stint: null });
+        cols[cols.length - 1].lastOfDriver = true;
+    }
+    return cols;
+}
+
+function stintAverage(data, s) {
+    let sum = 0, count = 0;
+    data.laptimes[s].forEach((lap, j) => {
+        const t = parseFloat(lap[0]);
+        if (!data.deselected.has(lapKey(s, j)) && !isNaN(t)) {
+            sum += t;
+            count++;
+        }
+    });
+    return convertTime(count === 0 ? 0 : (sum / count).toFixed(3));
+}
+
+function renderTable() {
+    if (driverMap.size === 0) {
+        closeStintMenu();
         container.innerHTML = '';
         chart.style.display = 'none';
         exportdiv.style.display = 'none';
         return;
     }
+    chart.style.display = 'block';
+    exportdiv.style.display = 'flex';
+
+    const cols = tableColumns();
+    const borders = (c, i) => [
+        i === 0 ? 'border-left' : '',
+        c.lastOfDriver ? 'border-right' : '',
+    ].join(' ');
+
     let table = '<table border="1">';
-    
-    // Drivers name
-    table += '<tr>';
-    table += '<th class="border-bottom border-right border-left">Driver</th>';
-    for (let i = 0; i < d_name.length; i++) {
-        table+= `<th class="border-bottom border-right border-left" style="background-color:#${d_name[i][2]}" colspan="${d_name[i][1]}">${d_name[i][0]}</th>`
+
+    // Driver names (click to open the stint menu)
+    table += '<tr><th class="border-bottom border-right border-left">Driver</th>';
+    for (const [driver, data] of driverMap) {
+        const span = cols.filter(c => c.driver === driver).length;
+        table += `<th class="driver-head border-bottom border-right border-left" data-driver="${encodeURIComponent(driver)}" style="background-color:${teamColor(data)}" colspan="${span}" title="Choose stints">${driver}</th>`;
     }
     table += '</tr>';
 
-    // Tyres name
-    table += '<tr>';
-    table += '<th class="border-bottom border-right border-left">Tyre</th>';
-    for (let i = 0; i < l_name.length; i++) {
-        if(i==0){
-            if(stintnum.has(i)){
-                table += `<th class="${t_name[i]} border-left border-right border-bottom">${t_name[i]}</th>`;
-            }
-            else{
-                table += `<th class="${t_name[i]} border-left border-bottom">${t_name[i]}</th>`;
-            }
-            
-        }
-        else if(stintnum.has(i)){
-            table += `<th class="${t_name[i]} border-right border-bottom">${t_name[i]}</th>`;
-        }
-        else{
-            table += `<th class="${t_name[i]} border-bottom">${t_name[i]}</th>`;
-        }
-        
-    }
+    // Tyres
+    table += '<tr><th class="border-bottom border-right border-left">Tyre</th>';
+    cols.forEach((c, i) => {
+        const tyre = c.stint === null ? '' : c.data.tyres[c.stint];
+        table += `<th class="${tyre} ${borders(c, i)} border-bottom">${c.stint === null ? '—' : tyre}</th>`;
+    });
     table += '</tr>';
 
-
-    let maxLaps = Math.max(...l_name.map(s => s.length));
+    // Laps
+    const maxLaps = Math.max(1, ...cols.map(c => c.stint === null ? 0 : c.data.laptimes[c.stint].length));
     for (let j = 0; j < maxLaps; j++) {
-
         table += '<tr>';
-        if (j === 0) {
-            table += '<th rowspan="' + maxLaps + '">Laps</th>';
-        }
-        // console.log(l_name);
-        for (let i = 0; i < l_name.length; i++) {
-            // console.log(l_name[i][j]);
-            let timeFormated = l_name[i][j]!==undefined?convertTime(l_name[i][j][0]):'';
-            
-            if(i==0){
-                if(stintnum.has(i)){
-                    table += `<td class="lap selected border-left border-right" data-stint="${i}" data-lap="${j}" value="${l_name[i][j] || ''}">${timeFormated || ''}</td>`;
-                }
-                else{
-                    table += `<td class="lap selected border-left" data-stint="${i}" data-lap="${j}" value="${l_name[i][j] || ''}">${timeFormated || ''}</td>`;
-                }
+        if (j === 0) table += `<th rowspan="${maxLaps}">Laps</th>`;
+        cols.forEach((c, i) => {
+            const lap = c.stint === null ? undefined : c.data.laptimes[c.stint][j];
+            if (lap === undefined) {
+                table += `<td class="${borders(c, i)}"></td>`;
+                return;
             }
-            else if(stintnum.has(i)){
-                table += `<td class="lap selected border-right" data-stint="${i}" data-lap="${j}" value="${l_name[i][j] || ''}">${timeFormated || ''}</td>`;
-                
-            }
-            else if(i==l_name.length-1){
-                table += `<td class="lap selected border-right" data-stint="${i}" data-lap="${j}" value="${l_name[i][j] || ''}">${timeFormated || ''}</td>`;
-            }
-            else{
-                table += `<td class="lap selected" data-stint="${i}" data-lap="${j}" value="${l_name[i][j] || ''}">${timeFormated || ''}</td>`;
-            }
-        }
+            const state = c.data.deselected.has(lapKey(c.stint, j)) ? 'deselected' : 'selected';
+            table += `<td class="lap ${state} ${borders(c, i)}" data-col="${i}" data-lap="${j}">${convertTime(lap[0])}</td>`;
+        });
         table += '</tr>';
     }
 
-    // Averages 
-    table += '<tr>';
-    table += '<th class="border-top">Average</th>';
-    for (let i = 0; i < l_name.length; i++) {
-        if(i==0){
-            if(stintnum.has(i)){
-                table += `<td id="avg-${i}" class="border-left border-right border-top">0.000</td>`;
-            }
-            else{
-                table += `<td id="avg-${i}" class="border-left border-top">0.000</td>`;
-            }
-            
-        }
-        else if(stintnum.has(i)){
-            table += `<td id="avg-${i}" class="border-right border-top">0.000</td>`;
-        }
-        else{
-            table += `<td id="avg-${i}" class="border-top">0.000</td>`;
-        }
-        
-    }
-    table += '</tr>';
+    // Averages
+    table += '<tr><th class="border-top">Average</th>';
+    cols.forEach((c, i) => {
+        const avg = c.stint === null ? '' : stintAverage(c.data, c.stint);
+        table += `<td id="avg-${i}" class="${borders(c, i)} border-top">${avg}</td>`;
+    });
+    table += '</tr></table>';
 
-    table += '</table>';
     container.innerHTML = table;
 
-    document.querySelectorAll('.lap').forEach(cell => {
+    container.querySelectorAll('.lap').forEach(cell => {
         cell.addEventListener('click', () => {
-            if (cell.classList.contains('selected')) {
-                cell.classList.remove('selected');
-                cell.classList.add('deselected');
+            const c = cols[cell.dataset.col];
+            const key = lapKey(c.stint, parseInt(cell.dataset.lap));
+            if (c.data.deselected.has(key)) {
+                c.data.deselected.delete(key);
+                cell.classList.replace('deselected', 'selected');
             } else {
-                cell.classList.remove('deselected');
-                cell.classList.add('selected');
+                c.data.deselected.add(key);
+                cell.classList.replace('selected', 'deselected');
             }
-            updateAverages(l_name, t_name);
+            document.getElementById(`avg-${cell.dataset.col}`).textContent = stintAverage(c.data, c.stint);
             updatePlot();
         });
     });
 
-    updateAverages(l_name, t_name);
-    
+    container.querySelectorAll('.driver-head').forEach(th => {
+        th.addEventListener('click', event => {
+            event.stopPropagation();
+            const driver = decodeURIComponent(th.dataset.driver);
+            if (menuDriver === driver) closeStintMenu();
+            else openStintMenu(driver);
+        });
+    });
+
+    // keep an open menu attached to its (re-rendered) header
+    if (menuDriver) positionStintMenu();
 }
+
+// Stint menu: one floating panel on <body>, so the table's horizontal
+// scrolling can't clip it.
+const stintMenu = document.createElement('div');
+stintMenu.id = 'stint-menu';
+stintMenu.hidden = true;
+document.body.appendChild(stintMenu);
+let menuDriver = null;
+
+function driverHeader(driver) {
+    return container.querySelector(`.driver-head[data-driver="${encodeURIComponent(driver)}"]`);
+}
+
+function positionStintMenu() {
+    const th = driverHeader(menuDriver);
+    if (!th) return closeStintMenu();
+    const rect = th.getBoundingClientRect();
+    const left = Math.min(rect.left, window.innerWidth - stintMenu.offsetWidth - 8);
+    stintMenu.style.top = `${rect.bottom + 2}px`;
+    stintMenu.style.left = `${Math.max(8, left)}px`;
+}
+
+function openStintMenu(driver) {
+    const data = driverMap.get(driver);
+    if (!data) return;
+    menuDriver = driver;
+    stintMenu.innerHTML = '';
+
+    const title = document.createElement('div');
+    title.className = 'stint-menu-title';
+    title.textContent = driver;
+    title.style.borderColor = teamColor(data);
+    stintMenu.appendChild(title);
+
+    let stintNo = 0;
+    data.tyres.forEach((tyre, s) => {
+        const row = document.createElement('label');
+        row.className = 'stint-menu-row';
+
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.checked = data.selected[s];
+        checkbox.addEventListener('change', () => {
+            data.selected[s] = checkbox.checked;
+            renderTable();
+            updatePlot();
+        });
+
+        const laps = data.laptimes[s].length;
+        const text = document.createElement('span');
+        if (tyre === 'ALL') {
+            text.textContent = `All laps (${laps})`;
+        } else {
+            stintNo++;
+            text.innerHTML = `Stint ${stintNo} <span class="tyre-chip ${tyre}">${tyre}</span> ${laps} laps`;
+        }
+
+        row.appendChild(checkbox);
+        row.appendChild(text);
+        stintMenu.appendChild(row);
+    });
+
+    const remove = document.createElement('button');
+    remove.className = 'del-button';
+    remove.textContent = 'REMOVE DRIVER';
+    remove.addEventListener('click', () => removeDriver(driver));
+    stintMenu.appendChild(remove);
+
+    stintMenu.hidden = false;
+    positionStintMenu();
+}
+
+function closeStintMenu() {
+    menuDriver = null;
+    stintMenu.hidden = true;
+}
+
+function removeDriver(driver) {
+    const data = driverMap.get(driver);
+    document.querySelectorAll('#driver-list li').forEach(li => {
+        if (String(li.value) === String(data.num)) li.classList.remove('choose');
+    });
+    driverMap.delete(driver);
+    closeStintMenu();
+    renderTable();
+    if (driverMap.size) updatePlot();
+}
+
+document.addEventListener('click', event => {
+    if (menuDriver && !stintMenu.contains(event.target)) closeStintMenu();
+});
+document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') closeStintMenu();
+});
+window.addEventListener('resize', () => { if (menuDriver) positionStintMenu(); });
+window.addEventListener('scroll', () => { if (menuDriver) positionStintMenu(); }, true);
 
 // Width follows the page; height is square on narrow screens, 16:9 on wide ones.
 function plotSize() {
@@ -490,75 +575,21 @@ function plotSize() {
 
 function updatePlot() {
     const { width: x, height: y } = plotSize();
+
+    // selected stints, minus laps the user clicked off
     let stintmap = new Map();
-    const table = document.querySelector("table");
-    if (!table) return;
-
-    const rows = table.querySelectorAll("tr");
-    let drivers = [];
-    let stintCounts = []; 
-    let tyres = [];
-    let teamColors = [];
-    let stintLapTimes = [];
-
-    const driverCells = rows[0].querySelectorAll("th");
-    for (let i = 1; i < driverCells.length; i++) {
-        let driver = driverCells[i].textContent.trim();
-        let stintCount = parseInt(driverCells[i].getAttribute("colspan")) || 1;
-        let teamColor = driverCells[i].style.backgroundColor || "#000000"; 
-
-        drivers.push(driver);
-        stintCounts.push(stintCount);
-        teamColors.push(teamColor);
-    }
-
-    const tyreCells = rows[1].querySelectorAll("th");
-    for (let i = 1; i < tyreCells.length; i++) { 
-        tyres.push(tyreCells[i].textContent.trim());
-    }
-
-
-    let driverIndex = 0;
-    let stintIndex = 0;
-    let driverStints = new Map();
-
-    drivers.forEach((driver, i) => {
-        driverStints.set(driver, { laptimes: [], tyres: [], teamColor: teamColors[i] });
-        for (let j = 0; j < stintCounts[i]; j++) {
-            driverStints.get(driver).laptimes.push([]);
-            driverStints.get(driver).tyres.push(tyres[stintIndex]);
-            stintIndex++;
-        }
-    });
-
-    for (let rowIndex = 2; rowIndex < rows.length - 1; rowIndex++) { 
-        const lapCells = rows[rowIndex].querySelectorAll("td");
-        stintIndex = 0;
-        driverIndex = 0;
-        for (let i = 0; i < lapCells.length; i++) {
-            let time = lapCells[i].getAttribute("value").split(",");
-            let lapNumber = time[1] === "NaN" ? NaN : parseFloat(time[1]);
-            let numericTime = time[0] === "NaN" ? NaN : parseFloat(time[0]);
-
-            if (lapCells[i].classList.contains("selected")) {
-                driverStints.get(drivers[driverIndex]).laptimes[stintIndex].push([numericTime, lapNumber]);
-            }
-
-            stintIndex++;
-            if (stintIndex >= stintCounts[driverIndex]) {
-                stintIndex = 0;
-                driverIndex++;
-            }
-        }
-    }
-
-    driverStints.forEach((data, driver) => {
-        stintmap.set(driver, {
-            laptimes: data.laptimes,
-            tyres: data.tyres,
-            teamColor: data.teamColor
+    for (const [driver, data] of driverMap) {
+        const laptimes = [];
+        const tyres = [];
+        data.selected.forEach((on, s) => {
+            if (!on) return;
+            laptimes.push(data.laptimes[s].filter((_, j) => !data.deselected.has(lapKey(s, j))));
+            tyres.push(data.tyres[s]);
         });
-    });
+        if (laptimes.length) {
+            stintmap.set(driver, { laptimes, tyres, teamColor: teamColor(data) });
+        }
+    }
 
     let traces = [];
     let traceData = [];
@@ -871,25 +902,6 @@ function convertTime(sss_mmm) {
     return formattedTime;
 }
 
-function updateAverages(l_name, t_name) {
-    for (let i = 0; i < l_name.length; i++) {
-        let sum = 0;
-        let count = 0;
-        document.querySelectorAll(`.lap[data-stint="${i}"]`).forEach(cell => {
-            if (cell.classList.contains('selected')) {
-                const lapTime = parseFloat(cell.getAttribute('value'));
-                if (!isNaN(lapTime)) {
-                    sum += lapTime;
-                    count++;
-                }
-            }
-        });
-        const average = count === 0 ? 0 : (sum / count).toFixed(3);
-        let timeFormated = convertTime(average);
-        document.getElementById(`avg-${i}`).textContent = timeFormated;
-    }
-}
-
 function exportToExcel() {
     try {
         const table = document.querySelector('table');
@@ -929,129 +941,17 @@ async function searchDriver(){
             // a newer search started: stop, so this one can't overwrite its results
             if (signal.aborted) return;
         }
-        generateStintSelection();
+        loadingScreen.style.display = 'none';
+        driverMap = new Map([...driverMap].sort((a, b) => compareTeams(a[1].team_name, b[1].team_name)));
+        closeStintMenu();
+        renderTable();
+        if (driverMap.size) updatePlot();
         }
     catch(error){
         console.log(error);
         loadingScreen.style.display = 'none';
     }
     
-}
-
-function generateStintSelection() {
-    const formContainer = document.getElementById('driver-stints-form');
-    formContainer.innerHTML = '';
-    loadingScreen.style.display = 'none';
-    const updatebutton = document.getElementById('update');
-    updatebutton.style.display = 'block';
-    let array = [...driverMap];
-    array.sort((a, b) => compareTeams(a[1].team_name, b[1].team_name));
-    
-    driverMap = new Map(array);
-    if(array.length==0){
-        updatebutton.style.display = 'none';
-    }
-    else{
-        for (let [driver, data] of driverMap) {
-            const driverDiv = document.createElement('div');
-            driverDiv.className = 'driver-div';
-            driverDiv.dataset.driverno = data.num;
-    
-            const driverLabel = document.createElement('div');
-            driverLabel.textContent = `${driver}`;
-            driverLabel.className = 'drivername'
-    
-            const del = document.createElement('button');
-            del.textContent = 'REMOVE';
-            del.className = 'del-button'
-            del.value = data.num;
-    
-            driverDiv.appendChild(del);
-            driverDiv.appendChild(driverLabel);
-            const sessionType = document.querySelector(".session-container .choose")?.textContent || "";
-            
-            for (let i = 0; i < data.laptimes.length; i++) {
-                const holder = document.createElement('div');
-                holder.className = 'holder';
-                const checkbox = document.createElement('input');
-                checkbox.type = 'checkbox';
-                checkbox.id = `stint-${driver}-${i}`;
-                checkbox.value = i;
-                
-                const label = document.createElement('label');
-                const stintLapCount = data.laptimes[i].length;
-                label.htmlFor = `stint-${driver}-${i}`;
-                const tyreType = data.tyres[i];
-                label.textContent = ` ${tyreType} (${stintLapCount} laps)`;
-    
-                
-                if (sessionType.toLowerCase() == "sprint" || sessionType.toLowerCase().includes("race") ) {
-                    if(label.textContent.toLocaleLowerCase().includes("all")){
-                        checkbox.checked = true; 
-                    }
-                    else{
-                        checkbox.checked = false; 
-                    }
-                }
-                else{
-                    checkbox.checked = true; 
-                }
-                
-                holder.appendChild(checkbox);
-                holder.appendChild(label);
-                driverDiv.appendChild(holder);
-            }
-    
-            del.addEventListener('click', (event)=>{
-                const ul = document.getElementById('driver-list');
-                const list = ul.getElementsByTagName('li');
-                for(let li of list){
-                    if(li.getAttribute('value')===event.target.value){
-                        li.classList.remove('choose');
-                        removeCard(parseInt(event.target.value));
-                    }
-                }
-            });
-            formContainer.appendChild(driverDiv);
-        }
-    }
-
-    
-}
-
-function removeCard(dec){    
-    const card = document.querySelector(`.driver-div[data-driverno="${dec}"]`);
-    card.remove();
-    updateTable();
-}
-
-function updateTable(){
-    let stintmap = new Map();
-    for (let [driver, data] of driverMap) {
-        let laps = [];
-        let tyres = [];
-        for (let i = 0; i < data.laptimes.length; i++) {
-            const checkbox = document.getElementById(`stint-${driver}-${i}`);
-            if (checkbox && checkbox.checked) {
-                laps.push(data.laptimes[i]);
-                tyres.push(data.tyres[i]);
-            }
-        }
-        if(laps.length!=0){
-            stintmap.set(driver, {
-                laptimes:[...laps],
-                tyres: [...tyres],
-                team_name: data.team_name,
-                team_color: data.team_color
-            });
-        }
-        else{
-            stintmap.delete(driver);
-        }
-        
-    }
-    displayTable(stintmap);
-    updatePlot();
 }
 
 function getMedian(arr) {
@@ -1120,7 +1020,6 @@ document.getElementById('toggleSwitch').addEventListener("change", function(){
 })
 
 document.getElementById("searchButton").addEventListener("click", searchDriver);
-document.getElementById('update').addEventListener('click', updateTable);
 document.getElementById('export-but').addEventListener('click', exportToExcel);
 
 

@@ -69,19 +69,6 @@ document.addEventListener("DOMContentLoaded", function () {
     divider.id = "divider";
     mainContainer.appendChild(divider);
     
-    // Driver stint form
-    const driverStintsForm = document.createElement("div");
-    driverStintsForm.id = "driver-stints-form";
-    mainContainer.appendChild(driverStintsForm);
-    
-    // Update Table Button
-    const updateButton = document.createElement("button");
-    updateButton.id = "update";
-    updateButton.style.display = "none";
-    updateButton.textContent = "UPDATE TABLE";
-    // updateButton.onclick = function() { updateTable(); };
-    mainContainer.appendChild(updateButton);
-    
     // Loading Screen
     const loadingScreen = document.createElement("div");
     loadingScreen.id = "loading-screen";
