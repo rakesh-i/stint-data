@@ -174,7 +174,7 @@ document.addEventListener("DOMContentLoaded", function () {
 
 document.addEventListener("DOMContentLoaded", async () => {
     const footer = document.getElementById("footer");
-    footer.style.display = "block";
+    footer.style.display = "flex"; // flex, so the stylesheet centring applies
     await import('./script.js');
     console.log('script.js loaded after HTML rendering');
 });

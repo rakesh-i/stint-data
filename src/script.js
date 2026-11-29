@@ -26,7 +26,7 @@ fetch(`https://abacus.jasoncameron.dev/hit/rakesh-i-stint-data/${hitCounterKey}`
     .then(res => res.ok ? res.json() : Promise.reject(res.status))
     .then(({ value }) => {
         counterDiv.textContent = value;
-        document.getElementById('counter').style.display = 'block';
+        document.getElementById('counter').style.display = 'flex';
     })
     .catch(() => {}); // counter service down: keep it hidden
 const deltaBarDiv = document.getElementById('deltaBar');

@@ -510,3 +510,8 @@ td.lap.auto{
     text-align: center;
     color: #666;
 }
+
+/* no table yet: hide the white padded box */
+#table-container:empty{
+    display: none;
+}
