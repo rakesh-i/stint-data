@@ -463,3 +463,50 @@ th.driver-head:hover{
     margin-top: 4px;
     height: 24px;
 }
+
+/* Auto-excluded laps: like a deselected lap, struck through */
+td.lap.auto{
+    text-decoration: line-through;
+    font-style: italic;
+}
+
+#lap-filters{
+    width: 95%;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 16px;
+    padding: 8px 12px;
+    background-color: white;
+    border: 1px solid #e5e7eb;
+    border-radius: 6px;
+}
+#lap-filters label{
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    cursor: pointer;
+}
+.filters-title{
+    font-family: 'f1bold';
+    font-size: 14px;
+}
+#filter-count{
+    font-family: 'Roboto';
+    font-size: 13px;
+    color: #666;
+}
+
+#export>#copy-link{
+    color: white;
+    font-size: 16px;
+    padding: 5px;
+    border: none;
+    background-color:#e10600;
+    border-radius: 5px;
+}
+
+#teammate-note{
+    font-family: 'f1regular';
+    text-align: center;
+    color: #666;
+}

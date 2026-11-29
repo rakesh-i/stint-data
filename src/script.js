@@ -1,5 +1,7 @@
 import {CounterAPI} from "counterapi";
 import { apiRequest } from "./apicall";
+import { FILTERS, loadFilterPrefs, saveFilterPrefs, neutralisedPeriods, lapReasons, computeCutoffs, lapStatus } from "./lapfilter";
+import { drawTeammateDeltas, clearTeammateDeltas } from "./teammates";
 const counter = new CounterAPI();
 const apiBaseURL = 'https://api.openf1.org/v1';
 // const apiBaseURL = 'http://127.0.0.1:8000/v1';
@@ -18,9 +20,46 @@ const barDiv = document.getElementById('barPlot');
 const lineDiv = document.getElementById('linePlot'); 
 const loadingScreen = document.getElementById('loading-screen');
 const counterDiv = document.getElementById('count');
+const deltaBarDiv = document.getElementById('deltaBar');
+const deltaLapDiv = document.getElementById('deltaLap');
+let filters = loadFilterPrefs();    // automatic lap filters (see lapfilter.js)
+let tableSession = null;            // session_key the table's data came from
+
+// Shareable URLs: ?year=2025&meeting=1276&session=9839&drivers=4,81
+// The selection from the URL is applied once, as the lists load; any click
+// by the user cancels whatever part of it hasn't been applied yet.
+let pending = (() => {
+    const params = new URLSearchParams(location.search);
+    if (!params.has('year')) return null;
+    return {
+        year: params.get('year'),
+        meeting: params.get('meeting'),
+        session: params.get('session'),
+        drivers: (params.get('drivers') || '').split(',').filter(Boolean),
+    };
+})();
+
+// Write the current selection to the address bar (without adding history entries).
+function syncUrl() {
+    if (pending) return; // still applying a selection from the URL
+    const year = document.querySelector('.year-container li.choose')?.textContent;
+    const meeting = document.querySelector('#race-list li.choose')?.dataset.meeting_key;
+    const session = document.querySelector('#session-list li.choose')?.value;
+    const params = new URLSearchParams();
+    if (year) params.set('year', year);
+    if (meeting) params.set('meeting', meeting);
+    if (session) params.set('session', session);
+    // only link drivers when the table shows the selected session
+    if (session && String(session) === String(tableSession) && driverMap.size) {
+        params.set('drivers', [...driverMap.values()].map(d => d.num).join(','));
+    }
+    const query = params.toString().replace(/%2C/g, ','); // keep drivers=4,81 readable
+    history.replaceState(null, '', query ? `${location.pathname}?${query}` : location.pathname);
+}
 
 // Interactions
 function selectYear(event) {
+    pending = null;
     const listYears = document.querySelectorAll('.year-container li');
     listYears.forEach(item => item.classList.remove('choose'));
     
@@ -32,6 +71,7 @@ function selectYear(event) {
 }
 
 function selectRace(event){
+    pending = null;
     const listRaces = document.querySelectorAll('.race-container li');
     listRaces.forEach(item => item.classList.remove('choose'));
 
@@ -41,6 +81,7 @@ function selectRace(event){
 }
 
 function selectSession(event){
+    pending = null;
     const listSession = document.querySelectorAll('.session-container li');
     listSession.forEach(item => item.classList.remove('choose'));
 
@@ -121,6 +162,23 @@ function createDriverList(data){
     listDriver.forEach(item=>{
         item.addEventListener('click', selectDriver);
     });
+
+    if (pending) {
+        const wanted = pending.drivers;
+        pending = null;
+        let found = 0;
+        listDriver.forEach(li => {
+            if (wanted.includes(String(li.value))) {
+                li.classList.add('choose');
+                found++;
+            }
+        });
+        if (found) {
+            searchDriver();
+            return;
+        }
+    }
+    syncUrl();
 }
 
 function createSessionList(data){
@@ -141,11 +199,18 @@ function createSessionList(data){
         item.addEventListener('click', selectSession);
     });
     let n = listSession.length;
-    if(n>0){
-        listSession[n-1].classList.add('choose');
-        listSession[n-1].scrollIntoView({ behavior: 'smooth', block: 'start' });
-        showDriverSearch(listSession[n-1].value);
+    let chosen = listSession[n-1];
+    if (pending) {
+        const fromUrl = [...listSession].find(li => String(li.value) === pending.session);
+        if (fromUrl) chosen = fromUrl;
+        else pending = null;
     }
+    if(chosen){
+        chosen.classList.add('choose');
+        chosen.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        showDriverSearch(chosen.value);
+    }
+    syncUrl();
 }
   
 function createRacelist(data) {
@@ -193,6 +258,11 @@ function createRacelist(data) {
     });
 
     let selectedRace = inProgressRace || latestEndedRace;
+    if (pending) {
+        const fromUrl = [...listRaces].find(li => li.dataset.meeting_key === pending.meeting);
+        if (fromUrl) selectedRace = fromUrl;
+        else pending = null;
+    }
 
     if (selectedRace) {
         selectedRace.classList.add('choose');
@@ -203,6 +273,7 @@ function createRacelist(data) {
         listRaces[0].classList.add('choose');
         fetchSessions(listRaces[0].dataset.meeting_key);
     }
+    syncUrl();
 }
 
 function createYearlist(){
@@ -212,9 +283,13 @@ function createYearlist(){
         item.addEventListener('click', selectYear);
     });
 
-    listYears[0].classList.add('choose');
-    listYears[0].scrollIntoView({ behavior: 'smooth', block: 'start' });
-    fetchMeetings(listYears[0].textContent);
+    const fromUrl = pending && [...listYears].find(li => li.textContent === pending.year);
+    if (pending && !fromUrl) pending = null; // unknown year: fall back to the default
+    const year = fromUrl || listYears[0];
+    year.classList.add('choose');
+    curYear = parseInt(year.textContent);
+    year.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    fetchMeetings(year.textContent);
 }
 
 // API calls and gathering data
@@ -275,7 +350,7 @@ async function showDriverSearch(sessionKey) {
     
 }
 
-async function gatherdata(driver_number, name, team, team_color, signal){
+async function gatherdata(driver_number, name, team, team_color, signal, periods = []){
     try {
         const stint = [];
         const stinttyre = [];
@@ -330,11 +405,14 @@ async function gatherdata(driver_number, name, team, team_color, signal){
             laptimes: [...stint],
             tyres: [...stinttyre],
             selected: stinttyre.map(t => isRace ? t === "ALL" : true),
-            deselected: new Set(),
+            lapReasons: lapReasons(data1, data2, periods), // lap_number -> auto-filter reasons
+            manualOff: new Set(),   // "stint:lapIndex" laps the user clicked off
+            manualOn: new Set(),    // auto-excluded laps the user clicked back on
             num: driver_number, 
             team_name: team,
             team_color: team_color
         });
+        computeCutoffs(driverMap.get(`${name}`), filters);
         
     } catch (error) {
         console.log(error);
@@ -345,8 +423,10 @@ async function gatherdata(driver_number, name, team, team_color, signal){
 // Displaying data
 //
 // State lives in driverMap. Per driver:
-//   selected[s]   - whether stint s is shown in the table/charts
-//   deselected    - Set of "stint:lapIndex" laps the user clicked off
+//   selected[s]          - whether stint s is shown in the table/charts
+//   lapReasons           - lap_number -> automatic filter reasons
+//   manualOff / manualOn - "stint:lapIndex" laps the user clicked off / back on
+// lapStatus() combines these with the active filters.
 // The table and the charts are both drawn from this state.
 
 const teamColor = data => `#${data.team_color || '888888'}`;
@@ -371,7 +451,7 @@ function stintAverage(data, s) {
     let sum = 0, count = 0;
     data.laptimes[s].forEach((lap, j) => {
         const t = parseFloat(lap[0]);
-        if (!data.deselected.has(lapKey(s, j)) && !isNaN(t)) {
+        if (!lapStatus(data, s, j, filters).excluded && !isNaN(t)) {
             sum += t;
             count++;
         }
@@ -385,10 +465,12 @@ function renderTable() {
         container.innerHTML = '';
         chart.style.display = 'none';
         exportdiv.style.display = 'none';
+        document.getElementById('lap-filters').style.display = 'none';
         return;
     }
     chart.style.display = 'block';
     exportdiv.style.display = 'flex';
+    renderFilterBar();
 
     const cols = tableColumns();
     const borders = (c, i) => [
@@ -425,8 +507,11 @@ function renderTable() {
                 table += `<td class="${borders(c, i)}"></td>`;
                 return;
             }
-            const state = c.data.deselected.has(lapKey(c.stint, j)) ? 'deselected' : 'selected';
-            table += `<td class="lap ${state} ${borders(c, i)}" data-col="${i}" data-lap="${j}">${convertTime(lap[0])}</td>`;
+            const status = lapStatus(c.data, c.stint, j, filters);
+            const state = status.excluded ? 'deselected' : 'selected';
+            const auto = status.excluded && status.reason !== 'manual';
+            const tip = auto ? ` title="Auto-excluded: ${status.reason} (click to include)"` : '';
+            table += `<td class="lap ${state}${auto ? ' auto' : ''} ${borders(c, i)}" data-col="${i}" data-lap="${j}"${tip}>${convertTime(lap[0])}</td>`;
         });
         table += '</tr>';
     }
@@ -444,14 +529,23 @@ function renderTable() {
     container.querySelectorAll('.lap').forEach(cell => {
         cell.addEventListener('click', () => {
             const c = cols[cell.dataset.col];
-            const key = lapKey(c.stint, parseInt(cell.dataset.lap));
-            if (c.data.deselected.has(key)) {
-                c.data.deselected.delete(key);
-                cell.classList.replace('deselected', 'selected');
-            } else {
-                c.data.deselected.add(key);
-                cell.classList.replace('selected', 'deselected');
-            }
+            const j = parseInt(cell.dataset.lap);
+            const key = lapKey(c.stint, j);
+            const wasExcluded = lapStatus(c.data, c.stint, j, filters).excluded;
+            c.data.manualOn.delete(key);
+            c.data.manualOff.delete(key);
+            // only record an override when it differs from what the filters say
+            const autoExcluded = lapStatus(c.data, c.stint, j, filters).excluded;
+            if (wasExcluded && autoExcluded) c.data.manualOn.add(key);
+            if (!wasExcluded && !autoExcluded) c.data.manualOff.add(key);
+            const now = lapStatus(c.data, c.stint, j, filters);
+            const auto = now.excluded && now.reason !== 'manual';
+            cell.classList.toggle('selected', !now.excluded);
+            cell.classList.toggle('deselected', now.excluded);
+            cell.classList.toggle('auto', auto);
+            if (auto) cell.title = `Auto-excluded: ${now.reason} (click to include)`;
+            else cell.removeAttribute('title');
+            updateFilterCount();
             document.getElementById(`avg-${cell.dataset.col}`).textContent = stintAverage(c.data, c.stint);
             updatePlot();
         });
@@ -555,6 +649,7 @@ function removeDriver(driver) {
     closeStintMenu();
     renderTable();
     if (driverMap.size) updatePlot();
+    syncUrl();
 }
 
 document.addEventListener('click', event => {
@@ -583,11 +678,11 @@ function updatePlot() {
         const tyres = [];
         data.selected.forEach((on, s) => {
             if (!on) return;
-            laptimes.push(data.laptimes[s].filter((_, j) => !data.deselected.has(lapKey(s, j))));
+            laptimes.push(data.laptimes[s].filter((_, j) => !lapStatus(data, s, j, filters).excluded));
             tyres.push(data.tyres[s]);
         });
         if (laptimes.length) {
-            stintmap.set(driver, { laptimes, tyres, teamColor: teamColor(data) });
+            stintmap.set(driver, { laptimes, tyres, teamColor: teamColor(data), team_name: data.team_name });
         }
     }
 
@@ -709,6 +804,7 @@ function updatePlot() {
     if (traceData.length === 0) {
         // every lap deselected: clear the charts instead of crashing on traceData[0]
         [boxDiv, barDiv, lineDiv].forEach(div => Plotly.purge(div));
+        clearTeammateDeltas();
         return;
     }
 
@@ -863,6 +959,13 @@ function updatePlot() {
     Plotly.newPlot("boxPlot", traces, layout1, config);
     Plotly.newPlot("barPlot", bar, layout2, config);
     Plotly.newPlot("linePlot", linetraces, layout3, config);
+
+    drawTeammateDeltas(stintmap, {
+        orderby,
+        isRace: [...driverMap.values()].some(d => d.tyres.includes('ALL')),
+        size: { width: x, height: y },
+        config,
+    });
 }
 
 function debounce(func, delay) {
@@ -877,7 +980,7 @@ function debounce(func, delay) {
 window.addEventListener("resize", debounce(function() {
     if (chart.style.display === 'none') return;
     const { width, height } = plotSize();
-    [boxDiv, barDiv, lineDiv].forEach(div => {
+    [boxDiv, barDiv, lineDiv, deltaBarDiv, deltaLapDiv].forEach(div => {
         if (div.data) Plotly.relayout(div, { width, height });
     });
 }, 200));
@@ -935,17 +1038,26 @@ async function searchDriver(){
             document.getElementById('selectall').classList.remove('clicked');
             document.getElementById('selectall').textContent = 'SELECT ALL';
         }
+        const sessionKey = document.querySelector('#session-list li.choose')?.value;
+        let periods = [];
+        if (selectedDriver.length) {
+            const messages = await apiRequest(`${apiBaseURL}/race_control?session_key=${sessionKey}`, { signal, quiet: true });
+            if (signal.aborted) return;
+            periods = neutralisedPeriods(messages);
+        }
         for (let i = 0; i < selectedDriver.length; i++) {
             const element = selectedDriver[i];
-            await gatherdata(element.value, element.textContent, element.dataset.team, element.dataset.team_color, signal);
+            await gatherdata(element.value, element.textContent, element.dataset.team, element.dataset.team_color, signal, periods);
             // a newer search started: stop, so this one can't overwrite its results
             if (signal.aborted) return;
         }
         loadingScreen.style.display = 'none';
         driverMap = new Map([...driverMap].sort((a, b) => compareTeams(a[1].team_name, b[1].team_name)));
+        tableSession = sessionKey;
         closeStintMenu();
         renderTable();
         if (driverMap.size) updatePlot();
+        syncUrl();
         }
     catch(error){
         console.log(error);
@@ -979,6 +1091,67 @@ function removeOutliers(data) {
     let cleanedData = data.filter(val => val[0] !== 'NaN' && !isNaN(val[0])).map(val => [parseFloat(val[0]), parseInt(val[1])]); 
     return cleanedData;
 }
+
+// Lap filter bar
+function renderFilterBar() {
+    const bar = document.getElementById('lap-filters');
+    bar.style.display = 'flex';
+    if (bar.childElementCount) return updateFilterCount();
+
+    const title = document.createElement('span');
+    title.className = 'filters-title';
+    title.textContent = 'AUTO-EXCLUDE';
+    bar.appendChild(title);
+
+    FILTERS.forEach(f => {
+        const label = document.createElement('label');
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.checked = !!filters[f.id];
+        checkbox.addEventListener('change', () => {
+            filters = { ...filters, [f.id]: checkbox.checked };
+            saveFilterPrefs(filters);
+            for (const data of driverMap.values()) computeCutoffs(data, filters);
+            renderTable();
+            updatePlot();
+        });
+        label.appendChild(checkbox);
+        label.append(` ${f.label}`);
+        bar.appendChild(label);
+    });
+
+    const count = document.createElement('span');
+    count.id = 'filter-count';
+    bar.appendChild(count);
+    updateFilterCount();
+}
+
+// "N laps excluded" counts laps in the shown stints (the ALL column counted once)
+function updateFilterCount() {
+    let excluded = 0;
+    for (const data of driverMap.values()) {
+        const seen = new Set();
+        data.selected.forEach((on, s) => {
+            if (!on) return;
+            data.laptimes[s].forEach((lap, j) => {
+                if (seen.has(lap[1])) return;
+                seen.add(lap[1]);
+                if (lapStatus(data, s, j, filters).excluded) excluded++;
+            });
+        });
+    }
+    document.getElementById('filter-count').textContent =
+        `${excluded} lap${excluded === 1 ? '' : 's'} excluded · click a lap to include/exclude it`;
+}
+
+document.getElementById('copy-link').addEventListener('click', function () {
+    syncUrl();
+    const done = text => {
+        this.textContent = text;
+        setTimeout(() => { this.textContent = 'Copy link'; }, 1500);
+    };
+    navigator.clipboard.writeText(location.href).then(() => done('Copied!'), () => done('Copy failed'));
+});
 
 // Buttons
 document.getElementById('screenshot-btn').addEventListener('click', function() {

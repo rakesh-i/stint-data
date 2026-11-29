@@ -79,6 +79,12 @@ document.addEventListener("DOMContentLoaded", function () {
     loadingScreen.appendChild(spinner);
     mainContainer.appendChild(loadingScreen);
     
+    // Lap filter bar (filled in by script.js)
+    const lapFilters = document.createElement("div");
+    lapFilters.id = "lap-filters";
+    lapFilters.style.display = "none";
+    mainContainer.appendChild(lapFilters);
+
     // Table Container
     const tableDiv = document.createElement("div");
     tableDiv.classList.add("table");
@@ -102,8 +108,13 @@ document.addEventListener("DOMContentLoaded", function () {
     screenshotButton.id = "screenshot-btn";
     screenshotButton.textContent = "Take Screenshot";
     
+    const copyLinkButton = document.createElement("button");
+    copyLinkButton.id = "copy-link";
+    copyLinkButton.textContent = "Copy link";
+
     exportDiv.appendChild(exportButton);
     exportDiv.appendChild(screenshotButton);
+    exportDiv.appendChild(copyLinkButton);
     mainContainer.appendChild(exportDiv);
     
     // Charts Container
@@ -145,6 +156,17 @@ document.addEventListener("DOMContentLoaded", function () {
         chartsDiv.appendChild(divider);
     });
     
+    // Teammate comparison
+    const teammateNote = document.createElement("p");
+    teammateNote.id = "teammate-note";
+    chartsDiv.appendChild(teammateNote);
+    ["deltaBar", "deltaLap"].forEach(plot => {
+        const plotDiv = document.createElement("div");
+        plotDiv.id = plot;
+        plotDiv.style.width = "100%";
+        chartsDiv.appendChild(plotDiv);
+    });
+
     mainContainer.appendChild(chartsDiv);
 
     
